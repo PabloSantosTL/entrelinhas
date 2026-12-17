@@ -118,7 +118,7 @@ Marina abriu a janela e ouviu o mar. Toque em qualquer frase para começar a lei
 # Capítulo 2 — O bilhete
 Na manhã seguinte, havia um papel dobrado debaixo da porta. Trazia apenas uma data e um nome.
 Use o botão Abrir para carregar o seu próprio livro em TXT ou MD.`;
-let held=-1;const rec=new Map(),pcms=new Map();
+let held=-1,ctx,gain;const rec=new Map(),pcms=new Map();
 let S=[],ch=[],cur=0,playing=false,run=0,doc,marks=[],timer;
 
 function load(d){
@@ -147,7 +147,7 @@ function nav(){
  marks.forEach(i=>S[i]&&add('button',S[i].textContent.slice(0,48)+'…',i));
  if(!marks.length)add('h2','Toque em Marcar para guardar um trecho.');
 }
-function go(i){
+function go(i,quiet){
  if(!S.length)return;
  S[cur]?.classList.remove('on');cur=Math.max(0,Math.min(i,S.length-1));
  S[cur].classList.add('on');S[cur].scrollIntoView({block:'center'});
@@ -155,7 +155,7 @@ function go(i){
  const words=S.slice(cur).reduce((a,s)=>a+s.textContent.split(/\s+/).length,0);
  $('left').textContent='≈ '+Math.ceil(words/(160*$('rate').value))+' min';
  store.set('p_'+doc.name,cur);nav();
- if(playing)speak();
+ if(playing&&!quiet)speak();
 }
 const CDN='https://cdn.jsdelivr.net/npm/phonon-tts@0.9.0/';
 const HF='https://huggingface.co/',REPO='gradium/phonon-40m-pt',CAT='gradium/phonon-voices';
@@ -244,24 +244,68 @@ function audio(i){
  }
  return cache.get(id);
 }
+// acelera sem mudar o tom (WSOLA)
+function stretcher(rate){
+ if(rate===1)return x=>x;
+ const H=512,D=256;let buf=new Float32Array(0),pos=D,tail=null;
+ return x=>{
+  const b=new Float32Array(buf.length+x.length);b.set(buf);b.set(x,buf.length);
+  const out=[];
+  while(pos+D+2*H<=b.length){
+   const p=Math.floor(pos);let best=p,score=-Infinity;
+   if(tail)for(let k=-D;k<=D;k+=4){let c=0,e=1e-9;for(let j=0;j<H;j+=4){c+=b[p+k+j]*tail[j];e+=b[p+k+j]**2}const v=c/Math.sqrt(e);if(v>score){score=v;best=p+k}}
+   for(let j=0;j<H;j++)out.push(tail?tail[j]*(1-j/H)+b[best+j]*(j/H):b[best+j]);
+   tail=b.slice(best+H,best+2*H);pos+=H*rate;
+  }
+  const cut=Math.max(0,Math.min(Math.floor(pos)-D,b.length));buf=b.slice(cut);pos-=cut;
+  return Float32Array.from(out);
+ };
+}
+let abort,tick,sources=new Set();
+function silence(){abort?.abort();clearInterval(tick);for(const n of sources){n.onended=null;n.stop()}sources.clear()}
+const wait=ms=>new Promise(ok=>setTimeout(ok,ms));
+// envia o capítulo inteiro ao modelo e toca os pedaços em sequência, sem emendas
 async function speak(){
- const id=++run;player.pause();say('Gerando áudio…');
+ const id=++run;silence();held=-1;ctx.resume();say('Gerando áudio…');media();
+ if(!gain){gain=ctx.createGain();gain.connect(ctx.destination)}gain.gain.value=P.vol;
+ const rate=+$('rate').value,stretch=stretcher(rate),line=[];let at=0,from=cur;
+ tick=setInterval(()=>{let i;while(line.length&&line[0].t<=ctx.currentTime)i=line.shift().i;if(playing&&i!==undefined&&i!==cur)go(i,true)},100);
  try{
-  const url=await audio(cur);if(id!==run)return;
-  if($('mode').value==='both')rec.set(cur,pcms.get(url));
-  player.src=url;player.playbackRate=+$('rate').value;player.volume=P.vol;media();
-  player.onended=()=>{if(id!==run)return;stats(player.duration);if(cur>=S.length-1||($('sleep').value==='cap'&&ch.some(c=>c.i===cur+1)))return stop();setTimeout(()=>{if(id===run)go(cur+1)},P.gap)};
-  await player.play();say('');
-  if(cur<S.length-1)audio(cur+1).catch(()=>{});
+  while(id===run&&from<S.length){
+   const to=ch.find(c=>c.i>from)?.i??S.length,sr=tts.sampleRate;
+   let text='',chars=0,raw=0,n=0;const starts=[];
+   for(let i=from;i<to;i++){
+    let t=say_as(S[i].textContent).trim();if(!/[.!?…:;,"”’)]$/.test(t)&&S[i].parentNode.tagName==='H3')t+='.';
+    starts.push(chars);chars+=t.length+8;
+    text+=t+(S[i+1]?.parentNode===S[i].parentNode?' ':'\n');
+   }
+   const spc=store.get('spc',sr/15);abort=new AbortController();
+   for await(const pcm of tts.stream(text,{voice:$('voice').value||undefined,signal:abort.signal})){
+    if(id!==run)return;
+    if($('mode').value==='both')rec.set(rec.size,pcm.slice());
+    const r0=raw;raw+=pcm.length;const out=stretch(pcm);
+    if(!out.length)continue;
+    const buf=ctx.createBuffer(1,out.length,sr);buf.copyToChannel(out,0);
+    const src=ctx.createBufferSource();src.buffer=buf;src.connect(gain);sources.add(src);src.onended=()=>sources.delete(src);
+    at=Math.max(at,ctx.currentTime+.15);src.start(at);
+    while(n<starts.length&&starts[n]*spc<raw){line.push({t:at+Math.max(0,starts[n]*spc-r0)/pcm.length*buf.duration,i:from+n});n++}
+    at+=buf.duration;stats(buf.duration);say('');
+    while(id===run&&at-ctx.currentTime>30)await wait(500);
+   }
+   if(id!==run)return;
+   if(raw)store.set('spc',raw/chars);
+   from=to;if($('sleep').value==='cap')break;
+  }
+  while(id===run&&ctx.currentTime<at)await wait(200);
+  if(id===run)stop();
  }catch(e){if(id===run){stop();say(e.message)}}
 }
 function ui(){$('play').textContent=playing?'❚❚':'▶';$('play').ariaLabel=playing?'Pausar':'Reproduzir'}
-function stop(){held=-1;playing=false;run++;player.pause();say('');ui()}
+function stop(){held=-1;playing=false;run++;silence();say('');ui()}
 async function toggle(){
- if(playing){if(player.paused)return stop();player.pause();held=cur;playing=false;return ui()}
- if(held===cur){playing=true;held=-1;ui();return player.play()}
- // destrava o áudio no iPhone dentro do toque
- player.src='data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=';player.play().catch(()=>{});
+ if(playing){if(!sources.size)return stop();ctx.suspend();held=cur;playing=false;return ui()}
+ if(held===cur){playing=true;held=-1;ui();return ctx.resume()}
+ ctx??=new AudioContext();ctx.resume(); // dentro do toque, para o iPhone
  if(!await ready()||playing)return;
  playing=true;ui();speak();
 }
@@ -321,7 +365,7 @@ const paint=()=>{document.documentElement.dataset.t=theme;store.set('theme',them
 $('play').onclick=toggle;
 $('prev').onclick=()=>go(cur-1);$('next').onclick=()=>go(cur+1);
 $('seek').oninput=e=>go(+e.target.value);
-$('rate').onchange=()=>{player.playbackRate=+$('rate').value};
+$('rate').onchange=()=>{held=-1;go(cur)};
 $('voice').onchange=()=>{held=-1;rec.clear();store.set('voice',$('voice').value);go(cur)};
 $('save').onclick=exportWav;
 $('book').onclick=e=>{const s=e.target.closest('[data-i]');if(s)go(+s.dataset.i)};
@@ -407,7 +451,7 @@ function search(){
 
 // ajustes
 const P={vol:1,gap:0,lh:1.8,width:34,font:'Literata',focus:false,dict:'',...store.get('prefs',{})};
-function apply(){const b=$('book').style;b.lineHeight=P.lh;b.maxWidth=P.width+'em';b.fontFamily=P.font+',Georgia,serif';player.volume=P.vol;document.body.classList.toggle('focus',P.focus);store.set('prefs',P)}
+function apply(){const b=$('book').style;b.lineHeight=P.lh;b.maxWidth=P.width+'em';b.fontFamily=P.font+',Georgia,serif';if(gain)gain.gain.value=P.vol;document.body.classList.toggle('focus',P.focus);store.set('prefs',P)}
 function say_as(t){for(const l of P.dict.split('\n')){const [a,b]=l.split('=');if(a?.trim()&&b!==undefined)t=t.replaceAll(a.trim(),b.trim())}return t}
 function settings(){
  const field=(label,key,props,tag='input')=>{const i=el(tag,props);i.value=P[key];i.onchange=()=>{P[key]=props.type==='range'?+i.value:i.value;if(key==='dict')cache.clear();apply()};return el('label',{},label,i)};
@@ -415,17 +459,16 @@ function settings(){
  const f=el('select');['Literata','Verdana','monospace'].forEach(x=>f.add(new Option(x,x)));f.value=P.font;f.onchange=()=>{P.font=f.value;apply()};
  const day=store.get('stat',{});
  panel('Ajustes',el('p',{textContent:`Ouvido hoje: ${Math.round((day[new Date().toDateString()]||0)/60)} min`}),
-  field('Volume','vol',range(0,1,.05)),field('Pausa entre frases (ms)','gap',range(0,1500,100)),field('Entrelinha','lh',range(1.4,2.4,.1)),field('Largura do texto','width',range(24,48,2)),
+  field('Volume','vol',range(0,1,.05)),field('Entrelinha','lh',range(1.4,2.4,.1)),field('Largura do texto','width',range(24,48,2)),
   el('label',{},'Fonte',f),field('Pronúncia (uma por linha: escrito=falado)','dict',{},'textarea'),
   btn('Modo foco',()=>{P.focus=!P.focus;apply()}),
   btn('Exportar marcadores e notas',()=>{const N=store.get('n_'+doc.name,{});download_(new Blob([marks.map(i=>S[i].textContent+(N[i]?'\nNota: '+N[i]:'')).join('\n\n')]),doc.name+' - marcadores.txt')}));
 }
-function stats(sec){const d=store.get('stat',{}),k=new Date().toDateString();d[k]=(d[k]||0)+(sec/player.playbackRate||0);store.set('stat',d)}
+function stats(sec){const d=store.get('stat',{}),k=new Date().toDateString();d[k]=(d[k]||0)+sec;store.set('stat',d)}
 
 // player
-function skip(d){
- const t=player.currentTime+d;
- if((playing||held===cur)&&t>=0&&t<player.duration)player.currentTime=t;else go(cur+Math.sign(d));
+function skip(d){ // ≈ 10 s de narração
+ let i=cur,n=0;while(n<150*$('rate').value&&S[i+Math.sign(d)]){i+=Math.sign(d);n+=S[i].textContent.length}go(i);
 }
 function media(){
  if(!('mediaSession' in navigator))return;

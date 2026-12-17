@@ -57,19 +57,27 @@ dialog::backdrop{background:#0008}
 dialog a{color:var(--acc)}
 dialog input{width:100%;margin:14px 0;padding:10px;font:inherit;color:inherit;background:none;border:1px solid var(--line);border-radius:8px}
 #down{background:var(--acc);color:var(--on)}
+header{flex-wrap:wrap}h1{min-width:40%}
+#panel{width:min(640px,94vw);max-height:86vh;overflow:auto}
+#panel textarea,#panel input:not([type=range]),#panel select{width:100%;margin:6px 0;padding:10px;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px}
+#panel textarea{min-height:45vh;font:17px/1.7 Literata,Georgia,serif}
+#panel h2{font:400 italic 24px Literata,Georgia,serif;margin-bottom:12px}
+.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;border-bottom:1px solid var(--line);padding:4px 0}.row>:first-child{flex:1;text-align:left;min-width:50%}
+#ctx{position:fixed;z-index:3;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:6px;box-shadow:0 8px 24px #0004}#ctx button{display:block;width:100%;text-align:left}
+body.focus article p span:not(.on){opacity:.35}body.drag main{outline:2px dashed var(--acc);outline-offset:-10px}
 </style>
 </head>
 <body>
 <header>
  <button id="menu" aria-label="Capítulos">☰</button>
  <h1 id="title">Entrelinhas</h1>
+ <button id="shelf">Estante</button><button id="find">Buscar</button><button id="edit">Editor</button><button id="voices">Vozes</button><button id="prefs">Ajustes</button>
  <button id="less" aria-label="Diminuir letra">A−</button>
  <button id="more" aria-label="Aumentar letra">A+</button>
  <button id="theme">Tema</button>
  <button id="save">WAV</button>
- <button id="cfg">Modelo</button>
  <button id="open">Abrir</button>
- <input id="file" type="file" accept=".txt,.md,.pdf,.docx,.epub" hidden>
+ <input id="file" type="file" accept=".txt,.md,.pdf,.docx,.epub" hidden><input id="vfile" type="file" accept=".safetensors" hidden>
 </header>
 <nav id="nav"><div style="font:italic 600 24px Literata,Georgia,serif;padding:4px 12px 12px">Entrelinhas</div>
  <div id="toc"></div>
@@ -83,16 +91,20 @@ dialog input{width:100%;margin:14px 0;padding:10px;font:inherit;color:inherit;ba
  <button id="close">Fechar</button>
  <p id="info" role="status"></p>
 </dialog>
+<dialog id="panel"></dialog><div id="ctx" hidden></div>
 <footer>
  <div class="prog" id="msg" role="status"></div>
  <div class="prog"><span id="pct">0%</span><input id="seek" type="range" min="0" value="0" aria-label="Posição no livro"><span id="left"></span></div>
  <div class="ctl">
-  <select id="rate" aria-label="Velocidade"><option>0.75</option><option selected>1</option><option>1.25</option><option>1.5</option><option>1.75</option><option>2</option></select>
+  <select id="rate" aria-label="Velocidade"><option>0.5</option><option>0.75</option><option selected>1</option><option>1.25</option><option>1.5</option><option>1.75</option><option>2</option><option>2.5</option><option>3</option></select>
+  <button id="back" aria-label="Voltar 10 segundos">−10s</button>
   <button id="prev" aria-label="Frase anterior">⏮</button>
   <button id="play" aria-label="Reproduzir">▶</button>
   <button id="next" aria-label="Próxima frase">⏭</button>
+  <button id="fwd" aria-label="Avançar 10 segundos">+10s</button><button id="halt">Parar</button>
+  <select id="mode" aria-label="Modo"><option value="play">Reproduzir</option><option value="both">Reproduzir e gerar</option><option value="gen">Gerar livro</option><option value="chap">Gerar capítulo</option></select>
   <button id="mark">Marcar</button>
-  <select id="sleep" aria-label="Timer para dormir"><option value="0">Sem timer</option><option value="15">15 min</option><option value="30">30 min</option><option value="60">60 min</option></select>
+  <select id="sleep" aria-label="Timer para dormir"><option value="0">Sem timer</option><option value="15">15 min</option><option value="30">30 min</option><option value="60">60 min</option><option value="cap">Fim do capítulo</option></select>
   <select id="voice" aria-label="Voz"></select>
  </div>
 </footer>
@@ -106,6 +118,7 @@ Marina abriu a janela e ouviu o mar. Toque em qualquer frase para começar a lei
 # Capítulo 2 — O bilhete
 Na manhã seguinte, havia um papel dobrado debaixo da porta. Trazia apenas uma data e um nome.
 Use o botão Abrir para carregar o seu próprio livro em TXT ou MD.`;
+let held=-1;const rec=new Map(),pcms=new Map();
 let S=[],ch=[],cur=0,playing=false,run=0,doc,marks=[],timer;
 
 function load(d){
@@ -194,7 +207,7 @@ async function loadModel(){
  say('Carregando o Phonon…');
  lib??=await import(CDN+'index.js');
  const url=b=>URL.createObjectURL(b);
- const voices=Object.fromEntries(Object.entries(await get('voices')||{}).map(([n,b])=>[n,url(b)]));
+ const voices=Object.fromEntries(Object.entries({...await get('voices'),...await get('custom')}).map(([n,b])=>[n,url(b)]));
  // o worker vem de outro domínio, então é importado por um worker local
  const worker=url(new Blob([`import "${CDN}worker.js";`],{type:'text/javascript'}));
  const gguf=(await weights.slice(0,4).text())==='GGUF',q=gguf?'q8':'f32';
@@ -214,7 +227,6 @@ async function ready(){
  catch(e){loading=null;say('Não foi possível carregar: '+e.message);return false}
 }
 $('close').onclick=()=>$('setup').close();
-$("cfg").onclick=()=>$("setup").showModal();
 $('down').onclick=async e=>{
  e.target.disabled=true;
  try{await download();navigator.storage?.persist?.();loading=null;if(await ready()){$('setup').close();say('Pronto. Toque em ▶.')}}
@@ -222,11 +234,11 @@ $('down').onclick=async e=>{
  e.target.disabled=false;
 };
 
-const speech=text=>tts.synth(text,{voice:$('voice').value||undefined});
+const speech=text=>tts.synth(say_as(text),{voice:$('voice').value||undefined});
 function audio(i){
  const id=$('voice').value+'|'+S[i].textContent;
  if(!cache.has(id)){
-  const p=speech(S[i].textContent).then(pcm=>URL.createObjectURL(lib.encodeWav(pcm,tts.sampleRate)));
+  const p=speech(S[i].textContent).then(pcm=>{const u=URL.createObjectURL(lib.encodeWav(pcm,tts.sampleRate));pcms.set(u,pcm);return u});
   p.catch(()=>cache.delete(id));cache.set(id,p);
   if(cache.size>12){const [k,v]=cache.entries().next().value;cache.delete(k);v.then(URL.revokeObjectURL,()=>{})}
  }
@@ -236,35 +248,44 @@ async function speak(){
  const id=++run;player.pause();say('Gerando áudio…');
  try{
   const url=await audio(cur);if(id!==run)return;
-  player.src=url;player.playbackRate=+$('rate').value;
-  player.onended=()=>{if(id!==run)return;cur<S.length-1?go(cur+1):stop()};
+  if($('mode').value==='both')rec.set(cur,pcms.get(url));
+  player.src=url;player.playbackRate=+$('rate').value;player.volume=P.vol;media();
+  player.onended=()=>{if(id!==run)return;stats(player.duration);if(cur>=S.length-1||($('sleep').value==='cap'&&ch.some(c=>c.i===cur+1)))return stop();setTimeout(()=>{if(id===run)go(cur+1)},P.gap)};
   await player.play();say('');
   if(cur<S.length-1)audio(cur+1).catch(()=>{});
  }catch(e){if(id===run){stop();say(e.message)}}
 }
 function ui(){$('play').textContent=playing?'❚❚':'▶';$('play').ariaLabel=playing?'Pausar':'Reproduzir'}
-function stop(){playing=false;run++;player.pause();say('');ui()}
+function stop(){held=-1;playing=false;run++;player.pause();say('');ui()}
 async function toggle(){
- if(playing)return stop();
+ if(playing){if(player.paused)return stop();player.pause();held=cur;playing=false;return ui()}
+ if(held===cur){playing=true;held=-1;ui();return player.play()}
  // destrava o áudio no iPhone dentro do toque
  player.src='data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=';player.play().catch(()=>{});
  if(!await ready()||playing)return;
  playing=true;ui();speak();
 }
 let exporting;
+const download_=(blob,name)=>{const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click()};
+const saveWav=(parts,name)=>download_(lib.encodeWav(lib.concatPcm(parts),tts.sampleRate),name+'.wav');
 async function exportWav(){
  if(exporting){exporting=false;return}
+ const mode=$('mode').value;
+ if(mode==='both'&&rec.size)return saveWav([...rec].sort((a,b)=>a[0]-b[0]).map(x=>x[1]),doc.name);
  stop();if(!await ready())return;
+ let from=0,to=S.length;
+ if(mode==='chap'){from=ch.findLast(c=>c.i<=cur)?.i??0;to=ch.find(c=>c.i>cur)?.i??S.length}
  exporting=true;$('save').textContent='Cancelar';
  try{
-  const parts=[];
-  for(let i=0;i<S.length&&exporting;i++){say(`Gerando WAV: ${i+1} de ${S.length}`);parts.push(await speech(S[i].textContent))}
-  if(exporting){const a=document.createElement('a');a.href=URL.createObjectURL(lib.encodeWav(lib.concatPcm(parts),tts.sampleRate));a.download=doc.name+'.wav';a.click();say('WAV pronto.')}
-  else say('');
+  const parts=[],t0=Date.now(),total=S.slice(from,to).reduce((a,x)=>a+x.textContent.length,0);let done=0,words=0;
+  for(let i=from;i<to&&exporting;i++){
+   const t=S[i].textContent;parts.push(await speech(t));done+=t.length;words+=t.trim().split(/\s+/).length;
+   say(`${done} de ${total} caracteres, ${words} palavras, faltam ≈ ${Math.ceil((Date.now()-t0)/done*(total-done)/60000)} min`);
+  }
+  if(exporting){saveWav(parts,doc.name);say('WAV pronto.')}else say('');
  }catch(e){say(e.message)}
  exporting=false;$('save').textContent='WAV';
 }
-
 const script=src=>new Promise((ok,no)=>{const e=document.createElement('script');e.src='https://cdn.jsdelivr.net/npm/'+src;e.onload=ok;e.onerror=no;document.head.append(e)});
 async function extract(f){
  const ext=f.name.split('.').pop().toLowerCase();
@@ -301,7 +322,7 @@ $('play').onclick=toggle;
 $('prev').onclick=()=>go(cur-1);$('next').onclick=()=>go(cur+1);
 $('seek').oninput=e=>go(+e.target.value);
 $('rate').onchange=()=>{player.playbackRate=+$('rate').value};
-$('voice').onchange=()=>{store.set('voice',$('voice').value);go(cur)};
+$('voice').onchange=()=>{held=-1;rec.clear();store.set('voice',$('voice').value);go(cur)};
 $('save').onclick=exportWav;
 $('book').onclick=e=>{const s=e.target.closest('[data-i]');if(s)go(+s.dataset.i)};
 $('mark').onclick=()=>{marks=marks.includes(cur)?marks.filter(i=>i!==cur):[...marks,cur].sort((a,b)=>a-b);store.set('m_'+doc.name,marks);nav()};
@@ -311,19 +332,133 @@ document.querySelector('main').onclick=()=>$('nav').classList.remove('open');
 $('less').onclick=()=>font(-1);$('more').onclick=()=>font(1);
 $('theme').onclick=()=>{theme=themes[(themes.indexOf(theme)+1)%3];paint()};
 $('open').onclick=()=>$('file').click();
-$('file').onchange=async e=>{
- const f=e.target.files[0];if(!f)return;stop();say('Abrindo…');
- try{
-  const text=await extract(f);
-  if(!text.trim())throw Error('Sem texto extraível. PDF escaneado precisa de OCR.');
-  const d={name:f.name.replace(/\.\w+$/,''),text};store.set('doc',d);load(d);say('');
- }catch(x){say(x.message)}
- e.target.value='';
+
+async function openFile(f){
+ if(!f||!leave())return;if(/\.safetensors$/i.test(f.name))return addVoice(f);
+ stop();say('Abrindo…');
+ try{const text=await extract(f);if(!text.trim())throw Error('Sem texto extraível. PDF escaneado precisa de OCR.');
+  useBook(f.name.replace(/\.\w+$/,''),text);say('')}catch(e){say(e.message)}
+}
+function useBook(name,text){const d={name,text};store.set('doc',d);rec.clear();load(d);put('book:'+name,text);store.set('lib',[...new Set([name,...store.get('lib',[])])])}
+$('file').onchange=e=>{openFile(e.target.files[0]);e.target.value=''};
+document.ondragover=e=>{e.preventDefault();document.body.classList.add('drag')};
+document.ondragleave=e=>{if(!e.relatedTarget)document.body.classList.remove('drag')};
+document.ondrop=e=>{e.preventDefault();document.body.classList.remove('drag');openFile(e.dataTransfer.files[0])};
+
+const el=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
+const btn=(t,f)=>el('button',{type:'button',textContent:t,onclick:f});
+function panel(title,...kids){const p=$('panel');p.replaceChildren(el('h2',{textContent:title}),...kids,btn('Fechar',()=>{if(leave())p.close()}));if(!p.open)p.showModal()}
+$('panel').oncancel=e=>{if(!leave())e.preventDefault()};
+
+// vozes
+const clean=n=>(n||'').trim().slice(0,40);
+async function reload(){stop();tts?.dispose();tts=null;loading=null;if(await get('weights'))await ready()}
+async function addVoice(f){
+ if(!/\.safetensors$/i.test(f.name))return say('A voz precisa ser um arquivo .safetensors. WAV e MP3 não funcionam.');
+ const n=clean(prompt('Nome da voz',f.name.replace(/\.\w+$/,'')));if(!n)return;
+ const all=await get('custom')||{};
+ if((all[n]||NAMES.includes(n))&&!confirm('Já existe uma voz com esse nome. Substituir?'))return;
+ all[n]=f;await put('custom',all);store.set('voice',n);await reload();voicePanel();
+}
+async function voicePanel(){
+ const all=await get('custom')||{};
+ const change=async(n,to)=>{const v=all[n];delete all[n];if(to)all[to]=v;await put('custom',all);await reload();voicePanel()};
+ panel('Suas vozes',btn('Importar voz (.safetensors)',()=>$('vfile').click()),
+  el('p',{textContent:'No Gradium Studio, use “Download for Phonon”.'}),
+  ...Object.keys(all).map(n=>el('div',{className:'row'},el('span',{textContent:n}),
+   btn('Renomear',()=>{const to=clean(prompt('Novo nome',n));if(to&&to!==n&&!all[to])change(n,to)}),
+   btn('Remover',()=>confirm('Remover a voz '+n+'?')&&change(n)))));
+}
+$('vfile').onchange=e=>{if(e.target.files[0])addVoice(e.target.files[0]);e.target.value=''};
+
+// editor
+let dirty=false,handle=null;
+function leave(){if(dirty&&!confirm('Descartar alterações não salvas?'))return false;dirty=false;return true}
+function editor(text=doc.text,name=doc.name){
+ const title=el('input',{value:name,ariaLabel:'Título'}),area=el('textarea',{value:text,ariaLabel:'Texto'}),count=el('p');
+ const n=()=>count.textContent=`${area.value.length} caracteres, ${area.value.split(/\s+/).filter(Boolean).length} palavras`;
+ area.oninput=()=>{dirty=true;n()};n();
+ const save=async as=>{
+  try{const file=(title.value||'sem título')+'.txt';
+   if(window.showSaveFilePicker){if(as||!handle)handle=await showSaveFilePicker({suggestedName:file});const w=await handle.createWritable();await w.write(area.value);await w.close()}
+   else download_(new Blob([area.value],{type:'text/plain;charset=utf-8'}),as?prompt('Salvar como',file)||file:file);
+   dirty=false;say('TXT salvo.')}catch(e){if(e.name!=='AbortError')say(e.message)}
+ };
+ editor.save=save;
+ panel('Editor',title,area,count,
+  btn('Novo',()=>{if(leave()){handle=null;editor('','sem título')}}),btn('Abrir',()=>{$('panel').close();$('file').click()}),
+  btn('Salvar TXT',()=>save()),btn('Salvar como',()=>save(true)),
+  btn('Usar no leitor',()=>{if(area.value.trim()){dirty=false;useBook(title.value||'sem título',area.value);$('panel').close()}}));
+}
+onbeforeunload=e=>{if(dirty)e.preventDefault()};
+
+// estante e busca
+function shelf(){
+ panel('Estante',...store.get('lib',[]).map(n=>el('div',{className:'row'},
+  btn(`${n} (frase ${store.get('p_'+n,0)+1})`,async()=>{const t=await get('book:'+n);if(t){useBook(n,t);$('panel').close()}}),
+  btn('Remover',async()=>{if(!confirm('Tirar da estante?'))return;store.set('lib',store.get('lib',[]).filter(x=>x!==n));await tx('readwrite',o=>o.delete('book:'+n));shelf()}))));
+}
+function search(){
+ const out=el('div'),q=el('input',{placeholder:'Palavra ou trecho',ariaLabel:'Buscar'});
+ q.oninput=()=>{const t=q.value.toLowerCase();out.replaceChildren(...(t.length<2?[]:S.filter(x=>x.textContent.toLowerCase().includes(t)).slice(0,60)
+  .map(x=>el('div',{className:'row'},btn(x.textContent,()=>{$('panel').close();go(+x.dataset.i)})))))};
+ panel('Buscar no livro',q,out);
+}
+
+// ajustes
+const P={vol:1,gap:0,lh:1.8,width:34,font:'Literata',focus:false,dict:'',...store.get('prefs',{})};
+function apply(){const b=$('book').style;b.lineHeight=P.lh;b.maxWidth=P.width+'em';b.fontFamily=P.font+',Georgia,serif';player.volume=P.vol;document.body.classList.toggle('focus',P.focus);store.set('prefs',P)}
+function say_as(t){for(const l of P.dict.split('\n')){const [a,b]=l.split('=');if(a?.trim()&&b!==undefined)t=t.replaceAll(a.trim(),b.trim())}return t}
+function settings(){
+ const field=(label,key,props,tag='input')=>{const i=el(tag,props);i.value=P[key];i.onchange=()=>{P[key]=props.type==='range'?+i.value:i.value;if(key==='dict')cache.clear();apply()};return el('label',{},label,i)};
+ const range=(min,max,step)=>({type:'range',min,max,step,style:'width:100%'});
+ const f=el('select');['Literata','Verdana','monospace'].forEach(x=>f.add(new Option(x,x)));f.value=P.font;f.onchange=()=>{P.font=f.value;apply()};
+ const day=store.get('stat',{});
+ panel('Ajustes',el('p',{textContent:`Ouvido hoje: ${Math.round((day[new Date().toDateString()]||0)/60)} min`}),
+  field('Volume','vol',range(0,1,.05)),field('Pausa entre frases (ms)','gap',range(0,1500,100)),field('Entrelinha','lh',range(1.4,2.4,.1)),field('Largura do texto','width',range(24,48,2)),
+  el('label',{},'Fonte',f),field('Pronúncia (uma por linha: escrito=falado)','dict',{},'textarea'),
+  btn('Modo foco',()=>{P.focus=!P.focus;apply()}),
+  btn('Exportar marcadores e notas',()=>{const N=store.get('n_'+doc.name,{});download_(new Blob([marks.map(i=>S[i].textContent+(N[i]?'\nNota: '+N[i]:'')).join('\n\n')]),doc.name+' - marcadores.txt')}));
+}
+function stats(sec){const d=store.get('stat',{}),k=new Date().toDateString();d[k]=(d[k]||0)+(sec/player.playbackRate||0);store.set('stat',d)}
+
+// player
+function skip(d){
+ const t=player.currentTime+d;
+ if((playing||held===cur)&&t>=0&&t<player.duration)player.currentTime=t;else go(cur+Math.sign(d));
+}
+function media(){
+ if(!('mediaSession' in navigator))return;
+ const m=navigator.mediaSession;m.metadata=new MediaMetadata({title:doc.name,artist:'Entrelinhas'});
+ for(const [k,f] of Object.entries({play:toggle,pause:toggle,previoustrack:()=>go(cur-1),nexttrack:()=>go(cur+1),seekbackward:()=>skip(-10),seekforward:()=>skip(10)}))m.setActionHandler(k,f);
+}
+$('back').onclick=()=>skip(-10);$('fwd').onclick=()=>skip(10);$('halt').onclick=()=>{stop();exporting=false};
+$('mode').onchange=()=>{rec.clear();if(['gen','chap'].includes($('mode').value))exportWav()};
+$('shelf').onclick=shelf;$('find').onclick=search;$('edit').onclick=()=>editor();$('voices').onclick=voicePanel;$('prefs').onclick=settings;
+
+$('book').oncontextmenu=e=>{
+ const x=e.target.closest('[data-i]');if(!x)return;e.preventDefault();const i=+x.dataset.i,c=$('ctx');
+ const mark=()=>{if(!marks.includes(i))marks=[...marks,i].sort((a,b)=>a-b);store.set('m_'+doc.name,marks);nav()};
+ c.replaceChildren(btn('Ler a partir daqui',()=>{stop();go(i);toggle()}),btn('Marcar',mark),
+  btn('Anotar',()=>{const N=store.get('n_'+doc.name,{}),t=prompt('Nota',N[i]||'');if(t===null)return;N[i]=t;store.set('n_'+doc.name,N);mark()}),
+  btn('Copiar',()=>navigator.clipboard.writeText(x.textContent)));
+ c.hidden=false;c.style.left=Math.min(e.clientX,innerWidth-200)+'px';c.style.top=Math.min(e.clientY,innerHeight-200)+'px';
 };
-document.onkeydown=e=>{if(e.target.closest('select,input,button'))return;
+addEventListener('click',()=>$('ctx').hidden=true);
+document.onkeydown=e=>{
+ const k=e.key.toLowerCase();
+ if(e.ctrlKey||e.metaKey){
+  if(k==='s'){e.preventDefault();if(!$('panel').querySelector('textarea[aria-label=Texto]'))editor();editor.save(e.shiftKey)}
+  if(k==='o'){e.preventDefault();$('file').click()}
+  if(k==='n'){e.preventDefault();if(leave()){handle=null;editor('','sem título')}}
+  return;
+ }
+ if(e.target.closest('select,input,button,textarea,dialog'))return;
  if(e.code==='Space'){e.preventDefault();toggle()}
- if(e.key==='ArrowRight')go(cur+1);if(e.key==='ArrowLeft')go(cur-1)};
-paint();font(0);load(store.get('doc',{name:'O farol (exemplo)',text:demo}));
+ if(k==='arrowright')go(cur+1);if(k==='arrowleft')go(cur-1);
+};
+apply();paint();font(0);load(store.get('doc',{name:'O farol (exemplo)',text:demo}));
+if(doc.name!=='O farol (exemplo)'){put('book:'+doc.name,doc.text);store.set('lib',[...new Set([doc.name,...store.get('lib',[])])])}
 </script>
 </body>
 </html>

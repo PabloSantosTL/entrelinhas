@@ -52,6 +52,11 @@ article h3{font-weight:400;margin-top:2.4em}
 header,footer{border-color:var(--line)}
 header button,.ctl select,#mark{font-size:14px;color:var(--mute)}
 input[type=range]{height:2px}
+dialog{margin:auto;width:min(420px,92vw);padding:24px;border:1px solid var(--line);border-radius:14px;background:var(--bg);color:var(--ink);line-height:1.6}
+dialog::backdrop{background:#0008}
+dialog a{color:var(--acc)}
+dialog input{width:100%;margin:14px 0;padding:10px;font:inherit;color:inherit;background:none;border:1px solid var(--line);border-radius:8px}
+#down{background:var(--acc);color:var(--on)}
 </style>
 </head>
 <body>
@@ -69,6 +74,14 @@ input[type=range]{height:2px}
  <div id="toc"></div>
 </nav>
 <main><article id="book"></article></main>
+<dialog id="setup">
+ <strong>Baixar a voz neste aparelho</strong>
+ <p>Aceite os termos do <a href="https://huggingface.co/gradium/phonon-40m-pt" target="_blank" rel="noopener">modelo</a> e crie um <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener">token Read</a>. Ele só é usado no download e não fica salvo.</p>
+ <input id="token" type="password" placeholder="hf_…" autocomplete="off" aria-label="Seu token do Hugging Face">
+ <button id="down">Baixar modelo</button>
+ <button id="close">Fechar</button>
+ <p id="info" role="status"></p>
+</dialog>
 <footer>
  <div class="prog" id="msg" role="status"></div>
  <div class="prog"><span id="pct">0%</span><input id="seek" type="range" min="0" value="0" aria-label="Posição no livro"><span id="left"></span></div>
@@ -83,9 +96,6 @@ input[type=range]{height:2px}
  </div>
 </footer>
 <script type="module">
-// ▼ cole aqui seu token Read do Hugging Face (só para testes; não publique o arquivo com ele)
-const HF_TOKEN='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';
-
 const $=id=>document.getElementById(id);
 const store={get(k,d){try{return JSON.parse(localStorage.getItem('ph_'+k))??d}catch{return d}},set(k,v){try{localStorage.setItem('ph_'+k,JSON.stringify(v))}catch{}}};
 const demo=`# Capítulo 1 — A chegada
@@ -137,7 +147,7 @@ const CDN='https://cdn.jsdelivr.net/npm/phonon-tts@0.9.0/';
 const HF='https://huggingface.co/',REPO='gradium/phonon-40m-pt',CAT='gradium/phonon-voices';
 const NAMES=['Isadora','Manuela-Lu','Débora','Rafaela','Clarice','Flávia','Davi','Igor','Kauã','Vitor','Otávio','Marcelo'];
 const player=new Audio(),cache=new Map();
-const say=t=>$('msg').textContent=t;
+const say=t=>$('msg').textContent=$('info').textContent=t;
 let tts,lib,loading;
 
 const idb=new Promise((ok,no)=>{const r=indexedDB.open('phonon',1);r.onupgradeneeded=()=>r.result.createObjectStore('f');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
@@ -154,10 +164,10 @@ function catalog(text){
 const base=p=>p.split('/').pop();
 
 async function download(){
- const token=HF_TOKEN.trim();
- if(!token)throw Error('Cole o token em HF_TOKEN, no código do HTML.');
+ const token=$('token').value.trim();
+ if(!token)throw Error('Informe seu token.');
  const grab=async(url,auth)=>{const r=await fetch(url,auth&&token?{headers:{Authorization:'Bearer '+token}}:{});
-  if(!r.ok)throw Error(r.status===401||r.status===403?'Acesso negado. Confira HF_TOKEN e os termos do modelo.':'Falha no download ('+r.status+').');return r};
+  if(!r.ok)throw Error(r.status===401||r.status===403?'Acesso negado. Confira se o token é válido (não expirado) e se aceitou os termos.':'Falha no download ('+r.status+').');return r};
  say('Procurando os arquivos…');
  const list=(await(await grab(`${HF}api/models/${REPO}/tree/main?recursive=true`,true)).json()).map(f=>f.path);
  const weights=list.find(p=>base(p)==='model.q8.gguf')||list.find(p=>base(p)==='model.safetensors');
@@ -174,11 +184,11 @@ async function download(){
  }catch(e){console.warn(e)}
  if(!Object.keys(voices).length)for(const p of list.filter(p=>p.endsWith('.safetensors')&&p!==weights))
   voices[base(p).replace('.safetensors','')]=await(await grab(`${HF}${REPO}/resolve/main/${p}`,true)).blob();
- await put('voices',voices);
+ await put('voices',voices);$('token').value='';
 }
 
 async function loadModel(){
- if(!await get('weights')&&!await fromSite()){say('');return false}
+ if(!await get('weights')){say('');return false}
  const weights=await get('weights');
  say('Carregando o Phonon…');
  lib??=await import(CDN+'index.js');
@@ -197,12 +207,19 @@ async function loadModel(){
 async function ready(){
  if(tts)return true;
  loading??=(async()=>{
-  if(!await get('weights')){await download();navigator.storage?.persist?.()}
-  return loadModel();
+  const ok=await loadModel();if(!ok){loading=null;$('setup').showModal()}return ok;
  })();
  try{return await loading}
  catch(e){loading=null;say('Não foi possível carregar: '+e.message);return false}
 }
+$('close').onclick=()=>$('setup').close();
+$('down').onclick=async e=>{
+ e.target.disabled=true;
+ try{await download();navigator.storage?.persist?.();loading=null;if(await ready()){$('setup').close();say('Pronto. Toque em ▶.')}}
+ catch(x){say(x.message)}
+ e.target.disabled=false;
+};
+
 const speech=text=>tts.synth(text,{voice:$('voice').value||undefined});
 function audio(i){
  const id=$('voice').value+'|'+S[i].textContent;

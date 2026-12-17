@@ -67,6 +67,7 @@ dialog input{width:100%;margin:14px 0;padding:10px;font:inherit;color:inherit;ba
  <button id="more" aria-label="Aumentar letra">A+</button>
  <button id="theme">Tema</button>
  <button id="save">WAV</button>
+ <button id="cfg">Modelo</button>
  <button id="open">Abrir</button>
  <input id="file" type="file" accept=".txt,.md,.pdf,.docx,.epub" hidden>
 </header>
@@ -213,6 +214,7 @@ async function ready(){
  catch(e){loading=null;say('Não foi possível carregar: '+e.message);return false}
 }
 $('close').onclick=()=>$('setup').close();
+$("cfg").onclick=()=>$("setup").showModal();
 $('down').onclick=async e=>{
  e.target.disabled=true;
  try{await download();navigator.storage?.persist?.();loading=null;if(await ready()){$('setup').close();say('Pronto. Toque em ▶.')}}

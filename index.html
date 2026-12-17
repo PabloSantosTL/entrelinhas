@@ -269,31 +269,45 @@ async function speak(){
  const id=++run;silence();held=-1;ctx.resume();say('Gerando áudio…');media();
  if(!gain){gain=ctx.createGain();gain.connect(ctx.destination)}gain.gain.value=P.vol;
  const rate=+$('rate').value,stretch=stretcher(rate),line=[];let at=0,from=cur;
- tick=setInterval(()=>{let i;while(line.length&&line[0].t<=ctx.currentTime)i=line.shift().i;if(playing&&i!==undefined&&i!==cur)go(i,true)},100);
+ tick=setInterval(()=>{let i;while(line.length&&line[0].t+P.sync/1000<=ctx.currentTime-(ctx.outputLatency||0))i=line.shift().i;if(playing&&i!==undefined&&i!==cur)go(i,true)},100);
  try{
   while(id===run&&from<S.length){
    const to=ch.find(c=>c.i>from)?.i??S.length,sr=tts.sampleRate;
-   let text='',chars=0,raw=0,n=0;const starts=[];
+   let text='',chars=0,raw=0,done=0,n=1,anchor=0,peak=.02,quiet=0;const lens=[],segs=[],pauses=[];
    for(let i=from;i<to;i++){
     let t=say_as(S[i].textContent).trim();if(!/[.!?…:;,"”’)]$/.test(t)&&S[i].parentNode.tagName==='H3')t+='.';
-    starts.push(chars);chars+=t.length+8;
+    lens.push(t.length+8);chars+=t.length+8;
     text+=t+(S[i+1]?.parentNode===S[i].parentNode?' ':'\n');
    }
-   const spc=store.get('spc',sr/15);abort=new AbortController();
+   let spc=store.get('spc',sr/15);
+   const time=p=>{const g=segs.findLast(g=>g.r0<=p)??segs[0];return g.at+Math.min(1,(p-g.r0)/(g.r1-g.r0))*g.d};
+   // acha onde cada frase começa: a pausa real mais provável perto do ponto esperado
+   const align=end=>{
+    while(n<lens.length&&segs.length){
+     const exp=lens[n-1]*spc;if(!end&&raw<anchor+exp*1.6+sr)break;
+     let best,score=-Infinity;
+     for(const q of pauses){const k=(q.p-anchor)/exp;if(k<.55||k>1.6)continue;const v=Math.min(q.len/sr,.8)-Math.abs(k-1)*.6;if(v>score){score=v;best=q.p}}
+     if(best!==undefined)spc=spc*.7+(best-anchor)/lens[n-1]*.3;
+     anchor=Math.min(best??anchor+exp,raw);line.push({t:time(anchor),i:from+n});n++;
+    }
+   };abort=new AbortController();
    for await(const pcm of tts.stream(text,{voice:$('voice').value||undefined,signal:abort.signal})){
     if(id!==run)return;
     if($('mode').value==='both')rec.set(rec.size,pcm.slice());
-    const r0=raw;raw+=pcm.length;const out=stretch(pcm);
+    let e=0;for(const v of pcm)e+=v*v;e=Math.sqrt(e/pcm.length);peak=Math.max(peak*.995,e);
+    if(e<peak*.12)quiet+=pcm.length;else{if(quiet>=sr*.12)pauses.push({p:raw,len:quiet});quiet=0}
+    raw+=pcm.length;const out=stretch(pcm);
     if(!out.length)continue;
     const buf=ctx.createBuffer(1,out.length,sr);buf.copyToChannel(out,0);
     const src=ctx.createBufferSource();src.buffer=buf;src.connect(gain);sources.add(src);src.onended=()=>sources.delete(src);
     at=Math.max(at,ctx.currentTime+.15);src.start(at);
-    while(n<starts.length&&starts[n]*spc<raw){line.push({t:at+Math.max(0,starts[n]*spc-r0)/pcm.length*buf.duration,i:from+n});n++}
+    if(!segs.length)line.push({t:at,i:from});
+    segs.push({r0:done,r1:raw,at,d:buf.duration});done=raw;align();
     at+=buf.duration;stats(buf.duration);say('');
     while(id===run&&at-ctx.currentTime>30)await wait(500);
    }
    if(id!==run)return;
-   if(raw)store.set('spc',raw/chars);
+   align(true);if(raw)store.set('spc',raw/chars);
    from=to;if($('sleep').value==='cap')break;
   }
   while(id===run&&ctx.currentTime<at)await wait(200);
@@ -450,7 +464,7 @@ function search(){
 }
 
 // ajustes
-const P={vol:1,gap:0,lh:1.8,width:34,font:'Literata',focus:false,dict:'',...store.get('prefs',{})};
+const P={sync:0,vol:1,gap:0,lh:1.8,width:34,font:'Literata',focus:false,dict:'',...store.get('prefs',{})};
 function apply(){const b=$('book').style;b.lineHeight=P.lh;b.maxWidth=P.width+'em';b.fontFamily=P.font+',Georgia,serif';if(gain)gain.gain.value=P.vol;document.body.classList.toggle('focus',P.focus);store.set('prefs',P)}
 function say_as(t){for(const l of P.dict.split('\n')){const [a,b]=l.split('=');if(a?.trim()&&b!==undefined)t=t.replaceAll(a.trim(),b.trim())}return t}
 function settings(){
@@ -459,7 +473,7 @@ function settings(){
  const f=el('select');['Literata','Verdana','monospace'].forEach(x=>f.add(new Option(x,x)));f.value=P.font;f.onchange=()=>{P.font=f.value;apply()};
  const day=store.get('stat',{});
  panel('Ajustes',el('p',{textContent:`Ouvido hoje: ${Math.round((day[new Date().toDateString()]||0)/60)} min`}),
-  field('Volume','vol',range(0,1,.05)),field('Entrelinha','lh',range(1.4,2.4,.1)),field('Largura do texto','width',range(24,48,2)),
+  field('Volume','vol',range(0,1,.05)),field('Atraso do destaque (esquerda adianta, direita atrasa)','sync',range(-1500,1500,100)),field('Entrelinha','lh',range(1.4,2.4,.1)),field('Largura do texto','width',range(24,48,2)),
   el('label',{},'Fonte',f),field('Pronúncia (uma por linha: escrito=falado)','dict',{},'textarea'),
   btn('Modo foco',()=>{P.focus=!P.focus;apply()}),
   btn('Exportar marcadores e notas',()=>{const N=store.get('n_'+doc.name,{});download_(new Blob([marks.map(i=>S[i].textContent+(N[i]?'\nNota: '+N[i]:'')).join('\n\n')]),doc.name+' - marcadores.txt')}));
